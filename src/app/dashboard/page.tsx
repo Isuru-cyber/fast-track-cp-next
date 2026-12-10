@@ -44,9 +44,19 @@ export default async function DashboardPage({ searchParams }: Props) {
 
   const sysConfig = await getCachedSystemConfig();
   const resolvedParams = (await searchParams) || {};
-  const dateRange = resolvedParams.dateRange || sysConfig.defaultDateRange || 'month';
-  const customStart = resolvedParams.customStart || '';
-  const customEnd = resolvedParams.customEnd || '';
+  const customStart = (resolvedParams.customStart || '').trim();
+  const customEnd = (resolvedParams.customEnd || '').trim();
+  const normalizedDefault =
+    sysConfig.defaultDateRange === 'week' || sysConfig.defaultDateRange === 'quarter'
+      ? 'month'
+      : sysConfig.defaultDateRange;
+  const rawDateRange = resolvedParams.dateRange || normalizedDefault || 'month';
+  const dateRange =
+    customStart || customEnd
+      ? 'custom'
+      : rawDateRange === 'custom' || rawDateRange === 'week' || rawDateRange === 'quarter'
+      ? 'month'
+      : rawDateRange;
   const forwarderFilter = resolvedParams.forwarder || '';
   const modeFilter = resolvedParams.mode || '';
   const incotermFilter = resolvedParams.incoterm || '';
@@ -59,32 +69,43 @@ export default async function DashboardPage({ searchParams }: Props) {
   if (dateRange === 'today') {
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     dateFilter = { gte: startOfToday };
-  } else if (dateRange === 'week') {
-    const weekAgo = new Date();
-    weekAgo.setDate(now.getDate() - 7);
-    dateFilter = { gte: weekAgo };
   } else if (dateRange === 'month') {
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
     dateFilter = { gte: startOfMonth };
-  } else if (dateRange === 'quarter') {
-    const currentQuarterMonth = Math.floor(now.getMonth() / 3) * 3;
-    const startOfQuarter = new Date(now.getFullYear(), currentQuarterMonth, 1);
-    dateFilter = { gte: startOfQuarter };
   } else if (dateRange === 'year') {
     const startOfYear = new Date(now.getFullYear(), 0, 1);
     dateFilter = { gte: startOfYear };
   } else if (dateRange === 'custom' && (customStart || customEnd)) {
-    dateFilter = {};
+    let parsedStart: Date | null = null;
+    let parsedEnd: Date | null = null;
+
     if (customStart) {
-      const s = safeParseDate(customStart);
-      if (s) dateFilter.gte = s;
+      parsedStart = /^\d{4}-\d{2}-\d{2}$/.test(customStart)
+        ? new Date(`${customStart}T00:00:00.000Z`)
+        : safeParseDate(customStart);
     }
     if (customEnd) {
-      const e = safeParseDate(customEnd);
-      if (e) {
-        e.setHours(23, 59, 59, 999);
-        dateFilter.lte = e;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(customEnd)) {
+        parsedEnd = new Date(`${customEnd}T23:59:59.999Z`);
+      } else {
+        const e = safeParseDate(customEnd);
+        if (e) {
+          e.setUTCHours(23, 59, 59, 999);
+          parsedEnd = e;
+        }
       }
+    }
+
+    if (parsedStart && parsedEnd && parsedStart > parsedEnd) {
+      const tmp = parsedStart;
+      parsedStart = parsedEnd;
+      parsedEnd = tmp;
+    }
+
+    if (parsedStart || parsedEnd) {
+      dateFilter = {};
+      if (parsedStart) dateFilter.gte = parsedStart;
+      if (parsedEnd) dateFilter.lte = parsedEnd;
     }
   }
 
@@ -187,6 +208,20 @@ export default async function DashboardPage({ searchParams }: Props) {
   const modeMap: Record<string, { count: number; cbm: number; kg: number; value: number }> = {};
   const customerMap: Record<string, { count: number; cbm: number; kg: number; value: number }> = {};
 
+  let groupByDay = dateRange === 'today' || dateRange === 'month';
+  if (dateRange === 'custom') {
+    const maxDailySpanMs = 92 * 86400000;
+    if (dateFilter?.gte && dateFilter?.lte) {
+      groupByDay = dateFilter.lte.getTime() - dateFilter.gte.getTime() <= maxDailySpanMs;
+    } else if (shipments.length > 0) {
+      const firstDate = safeParseDate(shipments[0].bookingDate);
+      const lastDate = safeParseDate(shipments[shipments.length - 1].bookingDate);
+      if (firstDate && lastDate) {
+        groupByDay = lastDate.getTime() - firstDate.getTime() <= maxDailySpanMs;
+      }
+    }
+  }
+
   for (const s of shipments) {
     const sCbm = Number(s.cbm || 0);
     totalCbm += sCbm;
@@ -209,12 +244,12 @@ export default async function DashboardPage({ searchParams }: Props) {
     totalSpend += sVal;
 
     // --- Trend Grouping Logic ---
-    // Fix: If today, week, or month -> group by DAY (YYYY-MM-DD) so "This Month" shows a day-by-day progression curve!
+    // Group by DAY (YYYY-MM-DD) for Today, This Month, or custom ranges up to ~3 months so short windows show a multi-point daily curve
     const bDate = safeParseDate(s.bookingDate) || new Date();
     let sortKey = `${bDate.getFullYear()}-${String(bDate.getMonth() + 1).padStart(2, '0')}`;
     let displayLabel = bDate.toLocaleString('default', { month: 'short', year: '2-digit' });
 
-    if (dateRange === 'today' || dateRange === 'week' || dateRange === 'month') {
+    if (groupByDay) {
       sortKey = `${bDate.getFullYear()}-${String(bDate.getMonth() + 1).padStart(2, '0')}-${String(bDate.getDate()).padStart(2, '0')}`;
       displayLabel = `${String(bDate.getDate()).padStart(2, '0')} ${bDate.toLocaleString('default', { month: 'short' })}`;
     }
@@ -356,45 +391,76 @@ export default async function DashboardPage({ searchParams }: Props) {
         {/* 1. Single-Line Logistics & Date Filter Bar */}
         <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-2.5 shrink-0">
           <form
-            key={`${dateRange}-${forwarderFilter}-${modeFilter}-${incotermFilter}-${delStatusFilter}`}
+            key={`${dateRange}-${customStart}-${customEnd}-${forwarderFilter}-${modeFilter}-${incotermFilter}-${delStatusFilter}`}
             method="GET"
             action="/dashboard"
             className="flex flex-wrap items-center justify-between gap-2.5"
           >
             <input type="hidden" name="dateRange" value={dateRange} />
 
-            {/* Quick Date Presets */}
-            <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-lg border border-gray-200 text-xs shrink-0">
-              {[
-                { key: 'today', label: 'Today' },
-                { key: 'week', label: '7 Days' },
-                { key: 'month', label: 'This Month' },
-                { key: 'quarter', label: 'This Quarter' },
-                { key: 'year', label: 'This Year' },
-                { key: 'all', label: 'All Time' },
-              ].map((p) => {
-                const active = dateRange === p.key;
-                const q = new URLSearchParams({
-                  dateRange: p.key,
-                  ...(forwarderFilter ? { forwarder: forwarderFilter } : {}),
-                  ...(modeFilter ? { mode: modeFilter } : {}),
-                  ...(incotermFilter ? { incoterm: incotermFilter } : {}),
-                  ...(delStatusFilter ? { delStatus: delStatusFilter } : {}),
-                });
-                return (
-                  <Link
-                    key={p.key}
-                    href={`/dashboard?${q.toString()}`}
-                    className={`px-2.5 py-1 rounded-md font-medium transition-all ${
-                      active
-                        ? 'bg-white text-indigo-700 font-bold shadow-xs'
-                        : 'text-gray-600 hover:text-gray-900'
-                    }`}
-                  >
-                    {p.label}
-                  </Link>
-                );
-              })}
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Quick Date Presets */}
+              <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-lg border border-gray-200 text-xs shrink-0">
+                {[
+                  { key: 'today', label: 'Today' },
+                  { key: 'month', label: 'This Month' },
+                  { key: 'year', label: 'This Year' },
+                  { key: 'all', label: 'All Time' },
+                ].map((p) => {
+                  const active = dateRange === p.key;
+                  const q = new URLSearchParams({
+                    dateRange: p.key,
+                    ...(forwarderFilter ? { forwarder: forwarderFilter } : {}),
+                    ...(modeFilter ? { mode: modeFilter } : {}),
+                    ...(incotermFilter ? { incoterm: incotermFilter } : {}),
+                    ...(delStatusFilter ? { delStatus: delStatusFilter } : {}),
+                  });
+                  return (
+                    <Link
+                      key={p.key}
+                      href={`/dashboard?${q.toString()}`}
+                      className={`px-2.5 py-1 rounded-md font-medium transition-all ${
+                        active
+                          ? 'bg-white text-indigo-700 font-bold shadow-xs'
+                          : 'text-gray-600 hover:text-gray-900'
+                      }`}
+                    >
+                      {p.label}
+                    </Link>
+                  );
+                })}
+              </div>
+
+              {/* Custom From / To Calendar Date Filter */}
+              <div
+                className={`flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs shrink-0 transition-colors ${
+                  dateRange === 'custom'
+                    ? 'bg-indigo-50/60 border-indigo-300 text-indigo-900'
+                    : 'bg-gray-50 border-gray-200 text-gray-700'
+                }`}
+              >
+                <i className={`fas fa-calendar-alt text-xs ${dateRange === 'custom' ? 'text-indigo-600' : 'text-gray-400'}`}></i>
+                <label htmlFor="dashboard-from-date" className="font-medium text-gray-500">
+                  From
+                </label>
+                <input
+                  id="dashboard-from-date"
+                  type="date"
+                  name="customStart"
+                  defaultValue={customStart}
+                  className="bg-white border border-gray-200 rounded-md px-2 py-0.5 text-xs text-gray-700 focus:outline-none focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500"
+                />
+                <label htmlFor="dashboard-to-date" className="font-medium text-gray-500 ml-0.5">
+                  To
+                </label>
+                <input
+                  id="dashboard-to-date"
+                  type="date"
+                  name="customEnd"
+                  defaultValue={customEnd}
+                  className="bg-white border border-gray-200 rounded-md px-2 py-0.5 text-xs text-gray-700 focus:outline-none focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500"
+                />
+              </div>
             </div>
 
             {/* Facet Filter Dropdowns & Actions */}
@@ -662,7 +728,7 @@ export default async function DashboardPage({ searchParams }: Props) {
                   <i className="fas fa-chart-line text-indigo-600"></i> Trend Analysis
                 </h3>
                 <p className="text-xs text-gray-500">
-                  {dateRange === 'month'
+                  {groupByDay
                     ? 'Daily timeline trajectory comparing Cargo Volume (CBM) and Invoiced Value (USD)'
                     : 'Timeline progression comparing Cargo Volume (CBM) and Invoiced Value (USD)'}
                 </p>

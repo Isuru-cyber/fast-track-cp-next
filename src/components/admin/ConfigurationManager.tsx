@@ -336,12 +336,10 @@ export default function ConfigurationManager({ initialConfig }: Props) {
               Specify which date filter should be selected by default when opening the Dashboard Overview without query parameters.
             </p>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               {[
                 { id: 'today', label: 'Today', sub: 'Single Day' },
-                { id: 'week', label: '7 Days', sub: 'Last 7 Days' },
                 { id: 'month', label: 'This Month', sub: 'Current Month' },
-                { id: 'quarter', label: 'This Quarter', sub: 'Current Quarter' },
                 { id: 'year', label: 'This Year', sub: 'Current Year' },
                 { id: 'all', label: 'All Time', sub: 'Full History' },
               ].map((p) => {
