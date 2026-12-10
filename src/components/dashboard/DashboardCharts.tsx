@@ -29,7 +29,7 @@ export function MetricSelector({
     cbm: { label: 'Cargo Volume (CBM)', icon: 'fa-cube', short: 'CBM' },
     kg: { label: 'Gross Weight (KG)', icon: 'fa-weight-hanging', short: 'KG' },
     value: { label: 'Invoiced Value (USD $)', icon: 'fa-dollar-sign', short: 'VAL' },
-    count: { label: 'Shipment Count', icon: 'fa-hashtag', short: 'QTY' },
+    count: { label: 'Shipment Count', icon: 'fa-hashtag', short: 'CNT' },
   };
 
   return (
